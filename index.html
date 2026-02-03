@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sudoku Solver</title>
+  <style>
+    :root {
+      --cell: 44px;
+      --border: #111;
+      --muted: #666;
+      --bad: #b00020;
+      --good: #0b6b2a;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+      background: #f6f7f9;
+      margin: 0;
+      padding: 24px;
+      display: grid;
+      place-items: center;
+      color: #111;
+    }
+
+    .app {
+      width: min(560px, 100%);
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 14px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.06);
+      padding: 18px;
+    }
+
+    h1 { margin: 0 0 10px; font-size: 18px; font-weight: 700; }
+    .sub { margin: 0 0 14px; color: var(--muted); font-size: 13px; line-height: 1.3; }
+
+    .board {
+      display: grid;
+      grid-template-columns: repeat(9, var(--cell));
+      grid-template-rows: repeat(9, var(--cell));
+      justify-content: center;
+      margin: 14px 0 12px;
+      user-select: none;
+    }
+
+    .cell {
+      width: var(--cell);
+      height: var(--cell);
+      box-sizing: border-box;
+      border: 1px solid #d1d5db;
+      background: #fff;
+      text-align: center;
+      font-size: 20px;
+      font-weight: 600;
+      outline: none;
+      caret-color: transparent;
+    }
+
+    .cell:focus {
+      border-color: #2563eb;
+      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18);
+    }
+
+    /* Thick borders for 3x3 boxes */
+    .cell.r0, .cell.r3, .cell.r6 { border-top: 2px solid var(--border); }
+    .cell.r8 { border-bottom: 2px solid var(--border); }
+    .cell.c0, .cell.c3, .cell.c6 { border-left: 2px solid var(--border); }
+    .cell.c8 { border-right: 2px solid var(--border); }
+    .cell.sepB { border-bottom: 2px solid var(--border); }
+    .cell.sepR { border-right: 2px solid var(--border); }
+
+    .given { background: #f3f4f6; }
+    .invalid {
+      background: rgba(176, 0, 32, 0.12);
+      border-color: rgba(176, 0, 32, 0.55) !important;
+    }
+    .hinted {
+      background: rgba(37, 99, 235, 0.10);
+      border-color: rgba(37, 99, 235, 0.55) !important;
+    }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 10px;
+    }
+
+    .btns { display: flex; gap: 10px; flex-wrap: wrap; }
+
+    button {
+      border: 1px solid #d1d5db;
+      background: #fff;
+      color: #111;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    button.primary {
+      background: #111827;
+      color: #fff;
+      border-color: #111827;
+    }
+
+    button:active { transform: translateY(1px); }
+
+    .status {
+      font-size: 13px;
+      color: var(--muted);
+      min-height: 18px;
+    }
+    .status.ok { color: var(--good); }
+    .status.err { color: var(--bad); }
+
+    .hint {
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .hint code {
+      background: #f3f4f6;
+      padding: 1px 6px;
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <h1>Sudoku Solver</h1>
+    <p class="sub">Type digits 1–9. Use 0/Backspace to clear. <b>Solve</b> fills the whole board. <b>Solve Cell</b> fills only the currently focused cell.</p>
+
+    <div id="board" class="board" aria-label="Sudoku board"></div>
+
+    <div class="controls">
+      <div class="btns">
+        <button class="primary" id="solveBtn">Solve</button>
+        <button id="solveCellBtn">Solve Cell</button>
+        <button id="checkBtn">Check</button>
+        <button id="clearBtn">Clear</button>
+      </div>
+      <div id="status" class="status"></div>
+    </div>
+
+    <div class="hint">
+      Navigation: arrow keys move. <code>Enter</code> locks current filled cells as givens (optional).
+    </div>
+  </div>
+
+  <script>
+    const boardEl = document.getElementById("board");
+    const statusEl = document.getElementById("status");
+    const solveBtn = document.getElementById("solveBtn");
+    const solveCellBtn = document.getElementById("solveCellBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const checkBtn = document.getElementById("checkBtn");
+
+    const inputs = [];
+    let givenMask = Array.from({ length: 9 }, () => Array(9).fill(false));
+    let activeCell = { r: 0, c: 0 };
+
+    function setStatus(msg, kind = "") {
+      statusEl.textContent = msg;
+      statusEl.className = "status" + (kind ? " " + kind : "");
+    }
+
+    function clearHighlights() {
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          inputs[r][c].classList.remove("invalid", "hinted");
+        }
+      }
+    }
+
+    function buildBoard() {
+      boardEl.innerHTML = "";
+      inputs.length = 0;
+
+      for (let r = 0; r < 9; r++) {
+        inputs[r] = [];
+        for (let c = 0; c < 9; c++) {
+          const inp = document.createElement("input");
+          inp.className = `cell r${r} c${c}`;
+          inp.inputMode = "numeric";
+          inp.autocomplete = "off";
+          inp.maxLength = 1;
+          inp.setAttribute("aria-label", `Row ${r + 1} Column ${c + 1}`);
+          inp.dataset.r = String(r);
+          inp.dataset.c = String(c);
+
+          if (r === 2 || r === 5) inp.classList.add("sepB");
+          if (c === 2 || c === 5) inp.classList.add("sepR");
+
+          inp.addEventListener("focus", () => {
+            activeCell = { r, c };
+            clearHighlights();
+            setStatus("", "");
+          });
+
+          inp.addEventListener("beforeinput", (e) => {
+            if (!e.data) return;
+            if (!/^[1-9]$/.test(e.data)) e.preventDefault();
+          });
+
+          inp.addEventListener("input", () => {
+            const v = inp.value.trim();
+            inp.value = /^[1-9]$/.test(v) ? v : "";
+            inp.classList.remove("invalid", "hinted");
+            setStatus("", "");
+          });
+
+          inp.addEventListener("keydown", (e) => {
+            const key = e.key;
+
+            if (key === "0") {
+              e.preventDefault();
+              if (!inp.disabled) inp.value = "";
+              return;
+            }
+
+            if (key === "Backspace" || key === "Delete") {
+              if (inp.disabled) { e.preventDefault(); return; }
+              inp.value = "";
+              inp.classList.remove("invalid", "hinted");
+              setStatus("", "");
+              return;
+            }
+
+            const move = (nr, nc) => {
+              if (nr < 0 || nr > 8 || nc < 0 || nc > 8) return;
+              inputs[nr][nc].focus();
+            };
+
+            if (key === "ArrowUp") { e.preventDefault(); move(r - 1, c); }
+            if (key === "ArrowDown") { e.preventDefault(); move(r + 1, c); }
+            if (key === "ArrowLeft") { e.preventDefault(); move(r, c - 1); }
+            if (key === "ArrowRight") { e.preventDefault(); move(r, c + 1); }
+
+            if (key === "Enter") {
+              e.preventDefault();
+              lockCurrentFilledAsGiven();
+            }
+          });
+
+          inputs[r][c] = inp;
+          boardEl.appendChild(inp);
+        }
+      }
+    }
+
+    function applyGivenMask() {
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          const isGiven = givenMask[r][c];
+          inputs[r][c].disabled = isGiven;
+          inputs[r][c].classList.toggle("given", isGiven);
+        }
+      }
+    }
+
+    function lockCurrentFilledAsGiven() {
+      const g = readGrid();
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          givenMask[r][c] = g[r][c] !== 0;
+        }
+      }
+      applyGivenMask();
+      setStatus("Locked current filled cells as givens.", "ok");
+    }
+
+    function readGrid() {
+      const g = Array.from({ length: 9 }, () => Array(9).fill(0));
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          const v = inputs[r][c].value.trim();
+          g[r][c] = v ? Number(v) : 0;
+        }
+      }
+      return g;
+    }
+
+    function writeGrid(g) {
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          inputs[r][c].value = g[r][c] ? String(g[r][c]) : "";
+        }
+      }
+    }
+
+    function clearAll() {
+      givenMask = Array.from({ length: 9 }, () => Array(9).fill(false));
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          inputs[r][c].value = "";
+          inputs[r][c].disabled = false;
+          inputs[r][c].classList.remove("given", "invalid", "hinted");
+        }
+      }
+      setStatus("Cleared.", "ok");
+    }
+
+    // --- Solver ---
+    function isValid(g, r, c, n) {
+      for (let j = 0; j < 9; j++) if (g[r][j] === n) return false;
+      for (let i = 0; i < 9; i++) if (g[i][c] === n) return false;
+      const br = Math.floor(r / 3) * 3;
+      const bc = Math.floor(c / 3) * 3;
+      for (let i = br; i < br + 3; i++) {
+        for (let j = bc; j < bc + 3; j++) {
+          if (g[i][j] === n) return false;
+        }
+      }
+      return true;
+    }
+
+    function findEmpty(g) {
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          if (g[r][c] === 0) return [r, c];
+        }
+      }
+      return null;
+    }
+
+    function solveSudoku(g) {
+      const empty = findEmpty(g);
+      if (!empty) return true;
+      const [r, c] = empty;
+      for (let n = 1; n <= 9; n++) {
+        if (isValid(g, r, c, n)) {
+          g[r][c] = n;
+          if (solveSudoku(g)) return true;
+          g[r][c] = 0;
+        }
+      }
+      return false;
+    }
+
+    function checkGrid(g) {
+      const bad = [];
+      const seenRow = Array.from({ length: 9 }, () => new Map());
+      const seenCol = Array.from({ length: 9 }, () => new Map());
+      const seenBox = Array.from({ length: 9 }, () => new Map());
+      const boxId = (r, c) => Math.floor(r / 3) * 3 + Math.floor(c / 3);
+
+      const add = (map, key, r, c) => {
+        if (map.has(key)) {
+          bad.push([r, c], map.get(key));
+        } else {
+          map.set(key, [r, c]);
+        }
+      };
+
+      for (let r = 0; r < 9; r++) {
+        for (let c = 0; c < 9; c++) {
+          const v = g[r][c];
+          if (!v) continue;
+          add(seenRow[r], v, r, c);
+          add(seenCol[c], v, r, c);
+          add(seenBox[boxId(r, c)], v, r, c);
+        }
+      }
+
+      const uniq = new Set(bad.map(([r,c]) => `${r},${c}`));
+      return Array.from(uniq).map(s => s.split(",").map(Number));
+    }
+
+    function highlight(coords, cls) {
+      for (const [r, c] of coords) inputs[r][c].classList.add(cls);
+    }
+
+    function onSolve() {
+      clearHighlights();
+      const g = readGrid();
+      const conflicts = checkGrid(g);
+      if (conflicts.length) {
+        highlight(conflicts, "invalid");
+        setStatus("Fix conflicts first (highlighted).", "err");
+        return;
+      }
+
+      const copy = g.map(row => row.slice());
+      const ok = solveSudoku(copy);
+      if (!ok) {
+        setStatus("No solution found (grid might be invalid or unsolvable).", "err");
+        return;
+      }
+
+      writeGrid(copy);
+      applyGivenMask();
+      setStatus("Solved.", "ok");
+    }
+
+    function onSolveCell() {
+      clearHighlights();
+      const g = readGrid();
+      const conflicts = checkGrid(g);
+      if (conflicts.length) {
+        highlight(conflicts, "invalid");
+        setStatus("Fix conflicts first (highlighted).", "err");
+        return;
+      }
+
+      const { r, c } = activeCell;
+
+      if (givenMask[r][c] || inputs[r][c].disabled) {
+        setStatus("That cell is locked as a given.", "err");
+        return;
+      }
+
+      // If the focused cell already has a value, treat Solve Cell as "confirm / re-solve"
+      // We'll clear it first to allow a fresh solution.
+      const original = g[r][c];
+      g[r][c] = 0;
+
+      const copy = g.map(row => row.slice());
+      const ok = solveSudoku(copy);
+
+      if (!ok) {
+        // Restore original visually (if it had one)
+        inputs[r][c].value = original ? String(original) : "";
+        setStatus("No solution found from current state.", "err");
+        return;
+      }
+
+      const solvedValue = copy[r][c];
+      if (!solvedValue) {
+        setStatus("Could not determine a value for that cell.", "err");
+        return;
+      }
+
+      inputs[r][c].value = String(solvedValue);
+      inputs[r][c].classList.add("hinted");
+      applyGivenMask();
+      setStatus(`Filled cell (r${r+1}, c${c+1}) with ${solvedValue}.`, "ok");
+      inputs[r][c].focus();
+    }
+
+    function onCheck() {
+      clearHighlights();
+      const g = readGrid();
+      const conflicts = checkGrid(g);
+      if (conflicts.length) {
+        highlight(conflicts, "invalid");
+        setStatus("There are conflicts (highlighted).", "err");
+      } else {
+        setStatus("No conflicts detected.", "ok");
+      }
+    }
+
+    buildBoard();
+    applyGivenMask();
+    setStatus("Ready.", "");
+
+    solveBtn.addEventListener("click", onSolve);
+    solveCellBtn.addEventListener("click", onSolveCell);
+    checkBtn.addEventListener("click", onCheck);
+    clearBtn.addEventListener("click", clearAll);
+
+    // Focus first cell on load
+    inputs[0][0].focus();
+  </script>
+</body>
+</html>
